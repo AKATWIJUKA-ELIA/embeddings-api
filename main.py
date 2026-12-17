@@ -7,17 +7,19 @@ from transformers import CLIPModel, CLIPProcessor
 from PIL import Image
 import torch,io
 from typing import List
+import os
 
-# snapshot_download(
-#     repo_id="sentence-transformers/all-MiniLM-L6-v2",
-#     local_dir="E:\Model",  # you can set any path
-#     local_dir_use_symlinks=False  # makes actual copies instead of symlinks
-# )
 
-# print("Embedding shape:", model.encode("Test").shape)
+IS_PROD = os.getenv("ENV") == "production"
 
-app  = FastAPI()
-
+app  = FastAPI(
+title="Embedding API",
+    description="API for generating embeddings using Sentence Transformers and CLIP models.",
+    version="1.0.0",
+    docs_url=None if IS_PROD else "/docs",
+    redoc_url=None if IS_PROD else "/redoc",
+    openapi_url=None if IS_PROD else "/openapi.json",
+)
 # Allow requests from your frontend
 origins = [
 #        Add your frontend URL here, for example:
@@ -27,7 +29,7 @@ origins = [
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,  # or ["*"] to allow all origins (less secure)
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -41,26 +43,37 @@ def load_model():
         model = SentenceTransformer("Model")
         ImageModel = CLIPModel.from_pretrained("ImageModel")
         processor = CLIPProcessor.from_pretrained("ImageModel")
-         
+
+def authenticate_user(token: str):
+    
+    if token != "your_secret_token":
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
 @app.post("/embed/text")
 async def add_embeddings(data:ProductData):
+        authenticate_user("your_secret_token")
         searchData = data.whatToEmbed
         embeddings = model.encode(searchData)
         return {"success":True,"status":200,"embeddings": embeddings.tolist()}
 
 @app.post('/embed/image')
 async def embedImage(files: List[UploadFile] = File(...)):
-        embeddings_list = []
-        
-        for file in files:
-                contents = await file.read()
-                image = Image.open(io.BytesIO(contents))
-                inputs = processor(images=image, return_tensors="pt")
+    embeddings_list = []
 
-        
+    for file in files:
+        contents = await file.read()
+        image = Image.open(io.BytesIO(contents)).convert("RGB")
+        inputs = processor(images=image, return_tensors="pt")
+
         with torch.no_grad():
-                image_embeddings = ImageModel.get_image_features(**inputs)
-                image_embeddings = image_embeddings / image_embeddings.norm(p=2, dim=-1, keepdim=True)
-                embeddings_list.append(image_embeddings.squeeze().tolist())
-                # print(embeddings_list)
-        return {"success":True,"status":200,"embeddings":  embeddings_list}
+            out = ImageModel.get_image_features(**inputs)
+
+            # Newer transformers returns a ModelOutput; older returns a tensor
+            if not isinstance(out, torch.Tensor):
+                out = out.pooler_output
+
+            out = out / out.norm(p=2, dim=-1, keepdim=True)
+
+        embeddings_list.append(out.squeeze(0).tolist())
+
+    return {"success": True, "status": 200, "embeddings": embeddings_list}
